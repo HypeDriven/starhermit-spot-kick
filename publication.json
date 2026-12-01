@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T09:42:05.98879+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-11-28T15:48:19.040393+00:00",
+    "coverArtUpdatedAt": "2026-12-01T22:06:13.568209+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-11-28T15:48:19.027763+00:00",
+      "deployedAt": "2026-12-01T22:06:13.550041+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.53.0",
+      "engineVersion": "1.55.0",
       "deployWarning": null
     },
     "description": "Alternate between taking penalties and defending the goal, choosing shot placement and timing your saves.",
@@ -36,19 +36,19 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-11-28T15:48:19.244Z",
-  "sourceCommit": "140501b9b998a25043fd6cd0d28d42ed9cc8b052",
-  "bytesReceived": 1876208,
-  "archiveSha256": "b9ef2d8b176d962c826746a17f561ee4c66430c03213082b9b03c72d0a4c0ecd",
+  "publishedAt": "2026-12-01T22:06:13.646Z",
+  "sourceCommit": "b61df6172d5a6969673476400b060fa57ec33afc",
+  "bytesReceived": 1876187,
+  "archiveSha256": "3db10c6a72afc479cc8db304074926e06f76f8b9cf91a04f21a3180e284d9c8b",
   "indexSha256": "5b202a2af6a687e47cdf369359f380a2afac01c59e063852b27a802e94358866",
   "result": {
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 1876208,
+    "bytesReceived": 1876187,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.53.0",
+    "engineVersion": "1.55.0",
     "deployWarning": null
   },
   "liveVerification": {
