@@ -65,6 +65,14 @@ var SpotKickRules = (function () {
   const CURVES = ['none', 'left', 'right'];
   const TIMINGS = ['early', 'on', 'late'];
   const CURVE_MISS_PER_MILLE = 125; // 1/8 chance a curved shot misses the frame
+  const POWERS = ['soft', 'normal', 'hard']; // shot power (constraints.power); omitted = normal
+  const HARD_MISS_PER_MILLE = 250;  // 1/4 extra risk a hard strike leaves the frame
+  const FEINT_MISS_PER_MILLE = 125; // 1/8 extra risk: a stutter run-up wrong-foots early dives but spoils contact
+  const DRILL_PAR = 5;              // ring hits (of ten balls) that count as a pass
+  const LOB = 'lob';                // free kicks only: lifts over the wall, keeps its column
+  const LOB_MISS_PER_MILLE = 250;   // 1/4 chance a lob sails over the bar
+
+  const FREE_KICK = Object.freeze({ spotZ: 20, wallZ: 11, halfWidth: 0.96, height: 1.8, jump: 0.36, ballRadius: 0.22 });
 
   // ---- seeded random stream (mulberry32), state lives inside game state ----
   function nextRand(state, stream) {
@@ -92,14 +100,16 @@ var SpotKickRules = (function () {
   function createInitialState(opts) {
     opts = opts || {};
     const seed = (opts.seed === undefined ? 0x5b7a9c3d : opts.seed) >>> 0;
-    const rounds = Math.max(1, Math.min(7, opts.rounds || ROUNDS_PER_PLAYER));
+    const cons = normalizeConstraints(opts.constraints);
+    const rounds = Math.max(1, Math.min(cons.drill ? 10 : 7, opts.rounds || ROUNDS_PER_PLAYER));
     return {
       version: VERSION,
       seed: seed,
       rng: seed >>> 0,
       rngAi: mixSeed(seed, 'ai'),
       rounds: rounds,
-      constraints: normalizeConstraints(opts.constraints),
+      constraints: cons,
+      ...(cons.ring ? { ringsA: 0, ringsB: 0 } : {}),
       tick: 0,
       phase: 'keeper',          // 'keeper' -> 'shooter' -> 'keeper' ... -> 'over'
       shooter: 'A',             // 'A' always shoots first
@@ -120,13 +130,33 @@ var SpotKickRules = (function () {
     };
   }
 
+  // Earned ratings {A:{shot,gloves}} (0..3 each): a better shot leaves the frame less often, better gloves save late dives.
+  function ratingsOf(r) {
+    if (!r || typeof r !== 'object') return null;
+    const out = {};
+    for (const side of ['A', 'B']) {
+      const shot = Math.max(0, Math.min(3, Math.floor(Number(r[side] && r[side].shot) || 0)));
+      const gloves = Math.max(0, Math.min(3, Math.floor(Number(r[side] && r[side].gloves) || 0)));
+      if (shot || gloves) out[side] = { shot, gloves };
+    }
+    return Object.keys(out).length ? out : null;
+  }
+
   function normalizeConstraints(c) {
     c = c || {};
     return {
       bannedCurves: Array.isArray(c.bannedCurves) ? c.bannedCurves.slice() : [],
       bannedHeights: Array.isArray(c.bannedHeights) ? c.bannedHeights.slice() : [],
       bannedColumns: Array.isArray(c.bannedColumns) ? c.bannedColumns.slice() : [],
-      timeLimitMs: typeof c.timeLimitMs === 'number' ? c.timeLimitMs : 0
+      timeLimitMs: typeof c.timeLimitMs === 'number' ? c.timeLimitMs : 0,
+      ...(c.freeKick === true ? { freeKick: true } : {}),
+      ...(c.power === true ? { power: true } : {}),
+      ...(c.ring === true || c.drill === true ? { ring: true } : {}),
+      ...(c.drill === true ? { drill: true } : {}),
+      ...(c.endless === true ? { endless: true } : {}),
+      ...(ratingsOf(c.ratings) ? { ratings: ratingsOf(c.ratings) } : {}),
+      ...(Number.isInteger(c.need) && c.need >= 1 && c.need <= 20 ? { need: c.need } : {}),
+      ...(c.solo === true || c.drill === true || c.endless === true ? { solo: true } : {})
     };
   }
 
@@ -140,12 +170,45 @@ var SpotKickRules = (function () {
     return COLUMNS[i];
   }
 
+  // The ring a kick must pass through, one seeded zone per kick (ring / drill constraints).
+  function ringFor(state) {
+    if (!state.constraints.ring) return null;
+    const i = mixSeed(state.seed, 'ring' + (state.kicksA + state.kicksB)) % 6;
+    return { dir: COLUMNS[i % 3], height: HEIGHTS[(i / 3) | 0] };
+  }
+
+  // Collision and rendering sample this same curve at the wall plane.
+  function freeKickFlight(shot, finalCol, t, miss = false) {
+    const side = COLUMNS.indexOf(finalCol) - 1;
+    const bend = shot.curve === 'left' ? -1 : shot.curve === 'right' ? 1 : 0;
+    const high = shot.height === 'high';
+    const lob = shot.curve === 'lob';
+    const endX = miss ? (side || bend || 1) * 5.06 : side * 2.44;
+    const endY = miss ? (high ? 3.34 : 0.5) : (high ? 1.83 : 0.61);
+    const arc = Math.sin(Math.PI * t);
+    return {
+      x: endX * t + bend * 1.15 * arc,
+      // A lob climbs steeply: it clears the jumping wall and drops onto its zone.
+      y: FREE_KICK.ballRadius + (endY - FREE_KICK.ballRadius) * t + (lob ? 2.6 : high ? 1.15 : 0.5) * arc,
+      z: FREE_KICK.spotZ * (1 - t)
+    };
+  }
+
+  function hitsWall(shot, finalCol, miss = false) {
+    const t = 1 - (FREE_KICK.wallZ + FREE_KICK.ballRadius) / FREE_KICK.spotZ;
+    const point = freeKickFlight(shot, finalCol, t, miss);
+    return Math.abs(point.x) <= FREE_KICK.halfWidth + FREE_KICK.ballRadius &&
+      point.y - FREE_KICK.ballRadius <= FREE_KICK.height + FREE_KICK.jump;
+  }
+
   function isLegalShot(state, p) {
     const c = state.constraints;
     if (!p || typeof p !== 'object') return { ok: false, reason: 'malformed-params' };
     if (COLUMNS.indexOf(p.dir) < 0) return { ok: false, reason: 'bad-direction' };
     if (HEIGHTS.indexOf(p.height) < 0) return { ok: false, reason: 'bad-height' };
-    if (CURVES.indexOf(p.curve) < 0) return { ok: false, reason: 'bad-curve' };
+    if (CURVES.indexOf(p.curve) < 0 && !(p.curve === LOB && c.freeKick)) return { ok: false, reason: 'bad-curve' };
+    if (p.feint !== undefined && !(p.feint === true && c.power)) return { ok: false, reason: 'bad-feint' };
+    if (p.power !== undefined && !(POWERS.indexOf(p.power) >= 0 && (c.power || p.power === 'normal'))) return { ok: false, reason: 'bad-power' };
     if (c.bannedColumns.indexOf(p.dir) >= 0) return { ok: false, reason: 'column-banned' };
     if (c.bannedHeights.indexOf(p.height) >= 0) return { ok: false, reason: 'height-banned' };
     if (c.bannedCurves.indexOf(p.curve) >= 0) return { ok: false, reason: 'curve-banned' };
@@ -170,8 +233,12 @@ var SpotKickRules = (function () {
         acts.push({ type: 'dive', player: keeper, params: { dir, height, timing } });
       }
     } else if (state.phase === 'shooter') {
-      for (const dir of COLUMNS) for (const height of HEIGHTS) for (const curve of CURVES) {
-        const params = { dir, height, curve };
+      const curves = state.constraints.freeKick ? CURVES.concat(LOB) : CURVES;
+      const powers = state.constraints.power ? POWERS : ['normal'];
+      const feints = state.constraints.power ? [false, true] : [false];
+      for (const dir of COLUMNS) for (const height of HEIGHTS) for (const curve of curves) for (const power of powers) for (const feint of feints) {
+        const params = power === 'normal' ? { dir, height, curve } : { dir, height, curve, power };
+        if (feint) params.feint = true;
         if (isLegalShot(state, params).ok) {
           acts.push({ type: 'shoot', player: state.shooter, params });
         }
@@ -184,19 +251,28 @@ var SpotKickRules = (function () {
   function resolveOutcome(state, shot, dive) {
     const finalCol = applyCurve(shot.dir, shot.curve);
     // Curved shots carry a seeded off-target risk; rules stream only.
-    if (shot.curve !== 'none') {
-      if (nextRand(state, 'rules') * 1000 < CURVE_MISS_PER_MILLE) {
-        return { outcome: 'offtarget', finalCol };
-      }
+    // Soft strikes never leave the frame; hard ones carry an extra seeded risk.
+    const hard = shot.power === 'hard', soft = shot.power === 'soft', feint = shot.feint === true;
+    const rt = state.constraints.ratings || {};
+    const sr = (rt[state.shooter] || {}).shot || 0, gr = (rt[keeperSide(state)] || {}).gloves || 0;
+    let risk = (shot.curve === 'none' ? 0 : shot.curve === LOB ? LOB_MISS_PER_MILLE : CURVE_MISS_PER_MILLE) + (hard ? HARD_MISS_PER_MILLE : 0) + (feint ? FEINT_MISS_PER_MILLE : 0);
+    risk = Math.max(0, risk - 25 * sr); // each earned shot level trims 2.5% off the risk
+    const miss = !soft && risk > 0 && nextRand(state, 'rules') * 1000 < risk;
+    if (state.constraints.freeKick && hitsWall(shot, finalCol, miss)) return { outcome: 'blocked', finalCol, miss };
+    if (miss) return { outcome: 'offtarget', finalCol };
+    if (state.constraints.drill) { // the drill has no keeper: only the ring counts
+      const ring = ringFor(state);
+      return ring.dir === finalCol && ring.height === shot.height ? { outcome: 'goal', finalCol } : { outcome: 'ringmiss', finalCol };
     }
     const colMatch = dive.dir === finalCol;
     const heightMatch = dive.height === shot.height;
     if (colMatch && heightMatch) {
-      if (dive.timing === 'on') return { outcome: 'saved', finalCol };
-      if (dive.timing === 'early' && shot.curve === 'none') return { outcome: 'saved', finalCol };
+      if (dive.timing === 'on' && !hard) return { outcome: 'saved', finalCol }; // pace beats an on-time dive
+      if (dive.timing === 'late' && (soft || gr >= 3 || (gr >= 2 && !hard) || (gr >= 1 && shot.curve === 'none'))) return { outcome: 'saved', finalCol }; // soft strikes and earned gloves reach late
+      if (dive.timing === 'early' && shot.curve === 'none' && !feint) return { outcome: 'saved', finalCol };
       return { outcome: 'goal', finalCol, perfect: true }; // keeper read it, beaten anyway
     }
-    if (colMatch && dive.timing === 'early' && shot.curve === 'none') {
+    if (colMatch && dive.timing === 'early' && shot.curve === 'none' && !feint) {
       // Fully committed early dive covers the whole column against a straight shot.
       return { outcome: 'saved', finalCol };
     }
@@ -205,13 +281,25 @@ var SpotKickRules = (function () {
 
   // ---- match end logic ----
   function checkTerminal(state) {
+    if (state.constraints.solo) { // drill / endless: one shooter, no sets
+      if (state.constraints.drill) {
+        if (state.kicksA >= state.rounds) end(state, state.scoreA >= DRILL_PAR ? 'A' : 'B', 'drill-complete');
+      } else if (!state.constraints.endless) { // an authored situation: a few kicks, a points target
+        if (state.kicksA >= state.rounds) end(state, state.scoreA >= (state.constraints.need || 1) ? 'A' : 'B', 'situation-complete');
+      } else if (state.constraints.endless) {
+        if (state.lastResult && state.lastResult.outcome !== 'goal') end(state, 'B', 'endless-over');
+        else if (state.scoreA >= 99) end(state, 'A', 'endless-over');
+      }
+      return state;
+    }
     if (!state.suddenDeath) {
       const remA = state.rounds - state.kicksA;
       const remB = state.rounds - state.kicksB;
-      if (state.scoreA > state.scoreB + remB) {
+      const per = state.constraints.ring ? 2 : 1; // a ring goal is worth two
+      if (state.scoreA > state.scoreB + remB * per) {
         return end(state, 'A', 'mathematical');
       }
-      if (state.scoreB > state.scoreA + remA) {
+      if (state.scoreB > state.scoreA + remA * per) {
         return end(state, 'B', 'mathematical');
       }
       if (remA === 0 && remB === 0) {
@@ -283,34 +371,42 @@ var SpotKickRules = (function () {
         return { ok: false, reason: legal.reason, state: next, countedInvalid: true };
       }
       const shot = { dir: cmd.params.dir, height: cmd.params.height, curve: cmd.params.curve };
+      if (cmd.params.power && cmd.params.power !== 'normal') shot.power = cmd.params.power;
+      if (cmd.params.feint === true) shot.feint = true;
       const dive = next.pendingDive;
       const res = resolveOutcome(next, shot, dive);
       const shooter = next.shooter;
       const keeper = keeperSide(next);
 
+      const ring = ringFor(next); // the ring of this kick, before the counters move on
       if (shooter === 'A') next.kicksA++; else next.kicksB++;
+      const ringHit = res.outcome === 'goal' && !!ring && res.finalCol === ring.dir && shot.height === ring.height;
       if (res.outcome === 'goal') {
-        if (shooter === 'A') { next.scoreA++; if (res.perfect) next.perfectA++; }
-        else { next.scoreB++; if (res.perfect) next.perfectB++; }
+        const pts = next.constraints.drill ? 1 : 1 + (ringHit ? 1 : 0);
+        if (ringHit) next[shooter === 'A' ? 'ringsA' : 'ringsB']++;
+        if (shooter === 'A') { next.scoreA += pts; if (res.perfect) next.perfectA++; }
+        else { next.scoreB += pts; if (res.perfect) next.perfectB++; }
       } else if (res.outcome === 'saved') {
         if (keeper === 'A') next.savesA++; else next.savesB++;
-      } else {
+      } else if (res.outcome === 'offtarget') {
         if (shooter === 'A') next.offTargetA++; else next.offTargetB++;
       }
       next.lastResult = { outcome: res.outcome, finalCol: res.finalCol, shot, dive, shooter };
       next.log.push({
         k: next.kicksA + next.kicksB, s: shooter, o: res.outcome,
-        sh: [shot.dir, shot.height, shot.curve], dv: [dive.dir, dive.height, dive.timing]
+        sh: shot.feint ? [shot.dir, shot.height, shot.curve, shot.power || 'normal', 'feint'] : shot.power ? [shot.dir, shot.height, shot.curve, shot.power] : [shot.dir, shot.height, shot.curve], dv: [dive.dir, dive.height, dive.timing], ...(ringHit ? { r: 1 } : {})
       });
       next.pendingDive = null;
-      next.shooter = keeper; // swap roles
+      next.shooter = next.constraints.solo ? 'A' : keeper; // swap roles (drill / endless: A keeps shooting)
       next.phase = 'keeper';
       next.tick++;
       checkTerminal(next);
       return {
         ok: true, state: next,
         events: [
-          { type: 'kick-resolved', outcome: res.outcome, shooter: shooter, shot: shot, dive: dive, finalCol: res.finalCol },
+          { type: 'kick-resolved', outcome: res.outcome, shooter: shooter, shot: shot, dive: dive, finalCol: res.finalCol,
+            ...(next.constraints.freeKick ? { freeKick: true, miss: res.miss === true } : {}),
+            ...(ring ? { ring: ring, ringHit: ringHit } : {}) },
           ...(next.over ? [{ type: 'match-over', winner: next.winner, reason: next.terminalReason }] : [])
         ]
       };
@@ -321,11 +417,15 @@ var SpotKickRules = (function () {
 
   // ---- scoring / results breakdown ----
   function breakdown(state) {
+    const blocked = state.constraints.freeKick ? { A: 0, B: 0 } : null;
+    if (blocked) for (const kick of state.log) if (kick.o === 'blocked') blocked[kick.s]++;
     return {
       goals: { A: state.scoreA, B: state.scoreB },
       saves: { A: state.savesA, B: state.savesB },
       perfectKicks: { A: state.perfectA, B: state.perfectB },
       offTarget: { A: state.offTargetA, B: state.offTargetB },
+      ...(blocked ? { blocked } : {}),
+      ...(state.constraints.ring ? { rings: { A: state.ringsA, B: state.ringsB } } : {}),
       invalidActions: { A: state.invalidA, B: state.invalidB },
       kicks: { A: state.kicksA, B: state.kicksB },
       suddenDeath: state.suddenDeath,
@@ -368,8 +468,17 @@ var SpotKickRules = (function () {
 
   function aiChooseShot(state, difficulty) {
     const r = () => nextRand(state, 'ai');
-    const legal = legalActions(state).filter(a => a.type === 'shoot').map(a => a.params);
+    let legal = legalActions(state).filter(a => a.type === 'shoot').map(a => a.params);
     if (legal.length === 0) return { dir: 'center', height: 'low', curve: 'none' };
+    if (state.constraints.freeKick) {
+      const clear = legal.filter(p => !hitsWall(p, applyCurve(p.dir, p.curve)));
+      if (clear.length) legal = clear;
+    }
+    const rz = ringFor(state);
+    if (rz && r() < [0.2, 0.4, 0.6][difficulty || 0]) {
+      const cand = legal.filter(p => p.dir === rz.dir && p.height === rz.height);
+      if (cand.length) return cand[(r() * cand.length) | 0];
+    }
     const smart = r() < [0.30, 0.55, 0.8][difficulty || 0];
     if (smart) {
       const curved = legal.filter(p => p.curve !== 'none');
@@ -453,12 +562,13 @@ var SpotKickRules = (function () {
 
   return {
     VERSION: VERSION, ROUNDS_PER_PLAYER: ROUNDS_PER_PLAYER,
-    COLUMNS: COLUMNS, HEIGHTS: HEIGHTS, CURVES: CURVES, TIMINGS: TIMINGS,
+    COLUMNS: COLUMNS, HEIGHTS: HEIGHTS, CURVES: CURVES, POWERS: POWERS, LOB: LOB, TIMINGS: TIMINGS,
     createInitialState: createInitialState, legalActions: legalActions,
     isLegalShot: isLegalShot, isLegalDive: isLegalDive,
     applyCommand: applyCommand, checkTerminal: checkTerminal,
     isTerminal: isTerminal, winnerOf: winnerOf, breakdown: breakdown,
     compareResults: compareResults,
+    FREE_KICK: FREE_KICK, freeKickFlight: freeKickFlight, ringFor: ringFor, DRILL_PAR: DRILL_PAR,
     applyCurve: applyCurve, keeperSide: keeperSide, nextRand: nextRand, mixSeed: mixSeed,
     aiChooseDive: aiChooseDive, aiChooseShot: aiChooseShot,
     clone: clone, serialize: serialize, deserialize: deserialize,

@@ -3,8 +3,8 @@
 Spot Kick is an alternating penalty-shootout duel under the floodlights: the
 players take turns shooting and keeping goal, choosing a goal zone, a curve and
 a dive timing across a five-kick set with sudden death on ties. It is a
-StarHermit engine **script game** (TypeScript on the host API, engine 1.55.0,
-`engine.minor=55`), played natively by the StarHermit client and in browsers by
+StarHermit engine **script game** (TypeScript on the host API, engine 1.62.0,
+`engine.minor=62`), played natively by the StarHermit client and in browsers by
 the engine's web runtime from one package.
 
 ## Rules (js/rules.js, unchanged from the browser build)
@@ -31,12 +31,18 @@ the engine's web runtime from one package.
 - **Daily Challenge** — one shared seed per UTC day (the platform's clock when
   it answered, else the device's), Club keeper; the first result of the day is
   recorded in the save.
+  Every kick has a gold **ring** over one seeded goal zone (shown in the 3D goal and in the selection line); a goal through the ring is a **ring goal** worth two, any other goal worth one, and the results table counts ring goals. Sets end early on the two-point margin per remaining kick.
 - **Journey** — 40 authored stages in four blocks (straight shots, curve,
   pressure, mastery with short sets and restricted tools); goals win, win by 2
   or clean sheet; each unlocks the next.
-- **Practice** — choose the keeper, undo allowed, unranked.
+  The four blocks are four **stadiums** (Training Ground, Floodlit Park, Pressure Dome, Grand Final Arena); each stage awards up to three medals — one for meeting its goal, one for winning by two, one for a clean sheet — kept in the save as the best per stage (`medals`, merged by maximum), and the stage list shows each stadium's medals out of 30.
+- **Practice** — choose the keeper and penalties, free kicks or power shots, with Undo in both unranked formats. Free kicks start 20 m from goal, with three defenders jumping 9 m from the ball. A straight kick hits the wall. Curve can take the ball around it, after which the keeper and normal off-target risk still apply. A **Lob** (a fourth curve choice, free kicks only) lifts the ball over the jumping wall and keeps its column; it can never hit the wall, but carries a seeded 1-in-4 risk of sailing over the bar. Lob is labelled in every shipped locale and replays deterministically. A wall block consumes a kick and has its own result count.
+  **Target drill** (Practice): ten balls, no keeper, the ring on a new zone each kick; the score is the rings passed (five or more is a pass). **Endless keeper** (Practice): the player shoots until a kick is not a goal; the AI keeper is Casual, becomes Club at three goals and Sharp at six; the run score is the goals. Both keep the player as the only shooter.
+  **Power shots** (Practice, and Journey stages 21–40) add a Soft / Normal / Hard choice to the shooter's panel (keys 1 / 2 / 3, triggers): a soft strike never leaves the frame and a late dive into its exact zone saves it; a hard strike beats an on-time dive into its exact zone but carries an extra seeded 1-in-4 risk of missing the frame. Normal is the unchanged rule; an early dive still covers the column against straight shots. Power is stored in the command and the kick log only when it is not Normal, so older saves and replays are unaffected. The same panel carries a **Feint** toggle (the run-up trick): a stutter run-up wrong-foots an early dive, so it saves nothing, but costs an extra seeded 1-in-8 risk of spoiling the strike. A feint is stored in the command and kick log only when used.
 - **Challenge** — five constrained sets (curves only, low only, a 6-second
   decision clock — doubled by Timing assistance —, a clean sheet, no center).
+  The list also holds **authored situations** — three-kick sets where the player is the only shooter and must reach a points target against the AI keeper: *Over the wall* (a free kick), *Tight angle* (only the far post open) and *Through the ring* (ring goals count double) — and a **season pack** of three further situations (*Pace and power*, *Run-up trick*, *Lob the wall*) that is replaced each UTC quarter: the quarter fixes the order, keeper level, seeds and targets (`seasonFor`). Situations use fixed seeds, so a retry replays the same kicks.
+- **Earned shot and gloves** — career ratings from the save's totals: shot = goals scored ÷ 25 and gloves = saves made ÷ 15, each capped at 3. They apply to the player (side A) in Quick Match, Practice, Journey and Challenge against the AI, and never in the ranked Daily, Learn, hot seat or online. Each shot level trims 2.5 points off the seeded off-target risk of a curve, lob, hard strike or feint; gloves level 1 saves a late dive into the exact zone of a straight shot, level 2 also of curved and soft-or-normal strikes, level 3 also of hard strikes. The setup screens show "Earned shot n · gloves m" once either is above zero; the ratings are stored in the match constraints, so replays verify unchanged.
 - **Learn** — five interactive steps (aim, keep, bend it, dive timing, the set)
   over a three-kick match.
 - **Online Match** (signed in) — a 1v1 match against another player, refereed
@@ -62,6 +68,7 @@ grid beside the segment), portrait (stacked), short landscape (≤ 500 px tall:
 the tray a left column, the actions a right column, the goal between). The
 camera's view offset frames the goal in the area the HUD leaves.
 
+- **Kick replay:** from the second kick of a match, a *Replay kick* button (↺) in the top action bar replays the last kick (ball flight, keeper dive, wall jump) at one-third speed on the stadium, with input locked until it finishes; the selection made so far is kept. It has no effect on the match state or the replay record.
 - **Pointer / touch:** a press on a goal zone in the 3D goal (or its grid
   button) selects it; hovering previews it. The goal's six zones are named
   targets ("Goal zone left high") for screen readers and play scripts.
@@ -188,9 +195,9 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Engine 1.62.0
 
-Browser play uses the WebGPU-only StarHermit 1.55.0 web runtime. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the WebGPU-only StarHermit 1.62.0 web runtime. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
@@ -200,4 +207,4 @@ Higher graphics tiers use native per-object motion blur for moving pieces and ef
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+On engine 1.62.0 (host API minor 62), slow devices get the engine's resolution and quality budget at the lowest graphics levels.

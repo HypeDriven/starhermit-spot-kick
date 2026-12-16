@@ -54,6 +54,7 @@
         const mastery = (i === blk.n - 1); // periodic mastery stage at block end
         const constraints = { bannedCurves: [], bannedHeights: [], bannedColumns: [], timeLimitMs: 0 };
         if (!blk.curves) constraints.bannedCurves = ['left', 'right'];
+        if (b >= 2) constraints.power = true; // blocks 3-4 add soft / hard shot power
         if (b === 3 && i % 3 === 1) constraints.bannedHeights = ['high'];
         if (b === 3 && i % 3 === 2) constraints.bannedColumns = ['center'];
         if (b === 2 && i % 4 === 3) constraints.bannedCurves = ['left', 'right'];
@@ -100,6 +101,44 @@
       goal: 'win', theme: 'midnight', blurb: 'No center shots. Corners only, against a sharp keeper.' }
   ];
 
+  // ---- authored situations: short single-shooter kick sets, one scenario each ----
+  // Constraints use the rules' solo set (the player shoots, the AI keeps); `need` is the points to reach.
+  const NO = { bannedCurves: [], bannedHeights: [], bannedColumns: [], timeLimitMs: 0 };
+  const KINDS = {
+    wall: { name: 'Over the wall', blurb: 'A free kick behind a jumping wall. Curve or lob it past.', c: { freeKick: true } },
+    angle: { name: 'Tight angle', blurb: 'Only the far post is open. Place it, or bend it in.', c: { bannedColumns: ['left', 'center'] } },
+    ring: { name: 'Through the ring', blurb: 'Pass through the gold ring: ring goals count double.', c: { ring: true } },
+    pace: { name: 'Pace and power', blurb: 'Soft or hard: beat the keeper by speed or by placement.', c: { power: true } },
+    trick: { name: 'Run-up trick', blurb: 'Feint the keeper off an early dive, then place it.', c: { power: true } },
+    lob: { name: 'Lob the wall', blurb: 'The wall is jumping. Lift the ball over it.', c: { freeKick: true, bannedCurves: ['left', 'right'] } }
+  };
+  function situation(kind, id, seed, ai, need, theme) {
+    const k = KINDS[kind];
+    return {
+      id: id, name: k.name, blurb: k.blurb, seed: rules.mixSeed(seed, id), rounds: 3, aiDifficulty: ai, goal: 'win',
+      constraints: Object.assign({}, NO, { bannedCurves: [], bannedHeights: [], bannedColumns: [] }, k.c, { solo: true, need: need }),
+      theme: theme, version: CONTENT_VERSION
+    };
+  }
+  const SITUATIONS = [
+    situation('wall', 'sit-wall', 0x517A, 1, 1, 'midnight'),
+    situation('angle', 'sit-angle', 0x517B, 1, 2, 'ember'),
+    situation('ring', 'sit-ring', 0x517C, 1, 3, 'aurora')
+  ];
+  /** The season pack for a UTC day: three new situations that change each quarter (the quarter's index sets the order, keeper and targets). */
+  function seasonFor(dateIso) {
+    const y = Number(dateIso.slice(0, 4)), q = Math.floor((Number(dateIso.slice(5, 7)) - 1) / 3) + 1;
+    const id = 's' + y + 'q' + q;
+    const kinds = ['pace', 'trick', 'lob'];
+    const order = kinds.map((_, i) => kinds[(i + q) % 3]);
+    return {
+      id: id, year: y, quarter: q,
+      situations: order.map((kind, i) => situation(kind, id + '-' + kind, 0x5EA50 + y * 4 + q, Math.min(2, (q + i) % 3), 1 + ((q + i) % 3), THEMES[(q + i) % THEMES.length].id))
+    };
+  }
+  /** Everything the Challenge screen lists on a day: the classic challenges, the standing situations and the season pack. */
+  function challengeList(dateIso) { return CHALLENGES.concat(SITUATIONS, seasonFor(dateIso).situations); }
+
   // ---- daily challenge: one shared seed per UTC day, immutable ----
   function dailySeedFor(dateIso) {
     // dateIso: 'YYYY-MM-DD' (UTC). Immutable once published.
@@ -119,7 +158,7 @@
       rounds: 5,
       aiDifficulty: 1,
       goal: 'win',
-      constraints: { bannedCurves: [], bannedHeights: [], bannedColumns: [], timeLimitMs: 0 },
+      constraints: { bannedCurves: [], bannedHeights: [], bannedColumns: [], timeLimitMs: 0, ring: true }, // ring kick: a goal through the day's gold ring counts double
       theme: THEMES[rules.mixSeed(dailySeedFor(dateIso), 'theme') % THEMES.length].id,
       version: CONTENT_VERSION,
       excluded: false // set true to mark a defective day out of ranking
@@ -157,6 +196,7 @@
     };
     JOURNEY.forEach(s => checkStage(s, 'journey'));
     CHALLENGES.forEach(s => checkStage(s, 'challenge'));
+    SITUATIONS.concat(seasonFor('2026-01-01').situations, seasonFor('2026-04-01').situations, seasonFor('2026-07-01').situations, seasonFor('2026-10-01').situations).forEach(s => checkStage(s, 'situation'));
     if (JOURNEY.length < 40) errors.push('journey: fewer than 40 stages');
     if (THEMES.length < 5) errors.push('fewer than five themes');
     // tutorial: each step must reference a performable action type
@@ -170,7 +210,7 @@
     THEMES: THEMES,
     TUTORIAL_STEPS: TUTORIAL_STEPS,
     JOURNEY: JOURNEY,
-    CHALLENGES: CHALLENGES,
+    CHALLENGES: CHALLENGES, SITUATIONS: SITUATIONS, KINDS: KINDS, seasonFor: seasonFor, challengeList: challengeList,
     PRACTICE_DIFFICULTIES: PRACTICE_DIFFICULTIES,
     dailySeedFor: dailySeedFor, dailyFor: dailyFor, utcDay: utcDay,
     validateContent: validateContent

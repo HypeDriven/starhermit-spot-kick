@@ -1,0 +1,25 @@
+# Power shots: the Soft / Normal / Hard row on the shooter's panel (portrait touch).
+# viewport 390x844@3
+until 600 =Play
+frames 20
+touch =Practice
+until 180 =Power shots
+frames 8
+touch =Power shots
+until 180 Soft shots are gathered late
+frames 8
+touch =Start Match
+until 800 =Kick!
+frames 24
+save power-opening
+touch =Hard
+frames 6
+touch =Feint
+frames 8
+save power-hard-selected
+touch =Center high
+frames 8
+touch =Kick!
+frames 20
+save power-hard-kick
+until 360 =Dive!

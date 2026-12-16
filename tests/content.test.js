@@ -52,3 +52,16 @@ describe('content', () => {
     }
   });
 });
+
+test('authored situations and the season pack are valid single-shooter sets that rotate by quarter', () => {
+  const ids = (d) => content.seasonFor(d).situations.map((x) => x.id).join();
+  expect(ids('2026-01-10')).not.toBe(ids('2026-04-10'));
+  expect(ids('2026-01-10')).toBe(ids('2026-03-31'));
+  expect(content.challengeList('2026-12-05')).toHaveLength(content.CHALLENGES.length + 6);
+  for (const x of content.SITUATIONS.concat(content.seasonFor('2026-12-05').situations)) {
+    const st = rules.createInitialState({ seed: x.seed, rounds: x.rounds, constraints: x.constraints });
+    expect(st.constraints.solo).toBe(true);
+    expect(st.constraints.need).toBeGreaterThan(0);
+  }
+  expect(content.validateContent().errors).toEqual([]);
+});

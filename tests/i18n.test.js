@@ -26,6 +26,7 @@ function clientKeys() {
   for (const t of content.THEMES) keys.add(t.name);
   for (const s of content.TUTORIAL_STEPS) { keys.add(s.title); keys.add(s.body); }
   for (const c of content.CHALLENGES) { keys.add(c.name); keys.add(c.blurb); }
+  for (const k of Object.values(content.KINDS)) { keys.add(k.name); keys.add(k.blurb); }
   for (const d of content.PRACTICE_DIFFICULTIES) { keys.add(d.name); keys.add(d.blurb); }
   for (const a of progress.ACHIEVEMENTS) { keys.add(a.name); keys.add(a.desc); }
   ['decided before the last kick', 'after regulation kicks', 'in sudden death', 'a player left the match', 'Goals', 'Saves', 'Perfect kicks',

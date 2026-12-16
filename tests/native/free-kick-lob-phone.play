@@ -1,0 +1,23 @@
+# Free-kick lob: the Lob segment lifts the kick over the wall (no wall block).
+# viewport 390x844@3
+until 600 =Play
+frames 20
+touch =Practice
+until 180 =Free kicks
+frames 8
+touch =Free kicks
+until 180 Curve around the jumping wall.
+frames 8
+touch =Start Match
+until 800 =Kick!
+frames 24
+touch =Center high
+frames 8
+touch =Lob ⤴
+frames 8
+save free-kick-lob-selected
+touch =Kick!
+frames 20
+save free-kick-lob-flight
+until 360 =Dive!
+save free-kick-lob-resolved

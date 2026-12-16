@@ -28,7 +28,7 @@ import { afterRender, clipboard, createTimers, frame, levelSettings, onFixedUpda
 import { onAction, onPointerButton, onPointerMove, onTouch, primaryPointer, vibrate } from "starhermit:input";
 import * as ui from "starhermit:ui";
 import { onSessionEnded, requestSignIn, type Room } from "starhermit:platform";
-import { Content, Progress, Rules, SessionMod, type Achievement, type Breakdown, type KickEvent, type Session, type Stage, type State, type Theme, type Zone } from "./classic.ts";
+import { Content, Progress, Rules, SessionMod, type Achievement, type Breakdown, type Constraints, type KickEvent, type Session, type Stage, type State, type Theme, type Zone } from "./classic.ts";
 import * as audio from "./audio.ts";
 import { N, T } from "./i18n.ts";
 import * as platform from "./platform.ts";
@@ -65,7 +65,7 @@ export const app = {
   match: null as Session | null,
   humanSides: ["A"] as string[],
   hotseat: false,
-  sel: { zone: null as Zone | null, curve: "none", timing: "on" },
+  sel: { zone: null as Zone | null, curve: "none", timing: "on", power: "normal", feint: false },
   cursor: { dir: "center", height: "low" } as Zone,
   cursorShown: false,
   resolving: false,
@@ -118,16 +118,15 @@ export function toast(text: Thunk): void {
   ui.toast!(text(), { duration: 3.2, style: ["toast", "toast-text"], dismissible: false });
 }
 /** audio.js event with its caption (Settings › Captions). */
-export function sound(ev: audio.Sfx): void {
+export function sound(ev: audio.Sfx, caption = audio.CAPTIONS[ev]): void {
   audio.play(ev);
-  const c = audio.CAPTIONS[ev];
-  if (c && platform.options.captions) { app.captions = [{ text: c, until: now() + 2.4 }]; }
+  if (caption && platform.options.captions) { app.captions = [{ text: caption, until: now() + 2.4 }]; }
 }
 function haptic(ms: number): void { try { vibrate(ms); } catch { /* none */ } }
 /** A widget's press, run once the frame's UI is built (state changes mid-build would break later widgets), before the scene is drawn. */
 export const later = (fn: () => void): void => { afterRender(fn); };
 const ml = (c: Config | null): string => (c && c.modeLabel ? c.modeLabel() : "");
-const WORD: Record<string, string> = { left: N("left"), center: N("center"), right: N("right"), high: N("high"), low: N("low"), none: N("none"), early: N("early"), on: N("on time"), late: N("late") };
+const WORD: Record<string, string> = { left: N("left"), center: N("center"), right: N("right"), high: N("high"), low: N("low"), none: N("none"), early: N("early"), on: N("on time"), late: N("late"), soft: N("soft"), normal: N("normal"), hard: N("hard") };
 const GOAL: Record<string, string> = { win: N("win"), "win-by-2": N("win by 2"), "clean-sheet": N("clean sheet") };
 export const w = (v: string): string => T(WORD[v] ?? v);
 export const zoneName = (z: Zone): string => T("{dir} {height}", { dir: w(z.dir), height: w(z.height) });
@@ -172,7 +171,7 @@ export function setupPlay(): void {
   app.appState = "mode-select";
   app.setup = "play";
   app.config = { seed: randSeed(), rounds: 5, aiDifficulty: 1, goal: "win", modeLabel: () => T("Quick Match") };
-  app.setupRules = () => T("Five kicks each · sudden death on ties · about 3 minutes · unranked");
+  app.setupRules = () => T("Five kicks each · sudden death on ties · about 3 minutes · unranked") + ratingsLine();
   open("setup", "btn-start-match");
   sound("ui-confirm");
 }
@@ -185,7 +184,7 @@ export function setupDaily(): void {
   const done = save().dailyResults[d.day!];
   app.config = { ...d, modeLabel: () => T("Daily Challenge"), daily: d, ranked: !done };
   const hosted = platform.signedIn();
-  app.setupRules = () => [T("Five kicks · Club keeper"), hosted ? T("first result recorded per UTC day") : T("ranked once per UTC day"),
+  app.setupRules = () => [T("Five kicks · Club keeper"), T("ring goals count double"), hosted ? T("first result recorded per UTC day") : T("ranked once per UTC day"),
     d.excluded ? T("excluded from the board") : (hosted ? T("counted on your profile") : T("ranked"))].join(" · ");
   open("setup", "btn-start-match");
   sound("ui-confirm");
@@ -223,15 +222,43 @@ export function stageRulesText(st: Stage | Config): string {
   return T("{n} kicks each · AI: {ai} · goal: {goal}", { n: st.rounds!, ai: T(Content.PRACTICE_DIFFICULTIES[st.aiDifficulty!]!.name), goal: T(GOAL[st.goal!] ?? st.goal!) }) +
     (bans.length ? " · " + bans.join(", ") : "");
 }
+/** Career ratings from the save: shot from goals scored, gloves from saves made (0..3). */
+export function earnedRatings(): { shot: number; gloves: number } {
+  const st = save().stats;
+  return { shot: Math.min(3, Math.floor((st.goals ?? 0) / 25)), gloves: Math.min(3, Math.floor((st.saves ?? 0) / 15)) };
+}
+/** The match constraints with the player's earned ratings, against the AI only (never the ranked daily, online or hot seat). */
+function withRatings(c: Constraints | undefined): Constraints | null {
+  const r = earnedRatings();
+  if (app.hotseat || app.mode === "daily" || app.mode === "learn" || (!r.shot && !r.gloves)) return c ?? null;
+  return { ...(c ?? NO_BANS), ratings: { A: r } };
+}
+const ratingsLine = (): string => { const r = earnedRatings(); return r.shot || r.gloves ? " · " + T("Earned shot {shot} · gloves {gloves}", { shot: r.shot, gloves: r.gloves }) : ""; };
 export function setupPractice(): void {
   app.appState = "mode-select";
   app.setup = "practice";
   app.config = { seed: randSeed(), rounds: 5, aiDifficulty: 1, goal: "win", modeLabel: () => T("Practice"), practice: true };
-  app.setupRules = () => T("Five kicks each · undo permitted · restart any time · unranked");
+  app.setupRules = () => T("Five kicks each · undo permitted · restart any time · unranked") + ratingsLine();
   open("setup", "btn-start-match");
   sound("ui-confirm");
 }
 export function setDifficulty(d: number): void { if (app.config) app.config.aiDifficulty = d; sound("ui-confirm"); }
+export function setPracticePower(enabled: boolean): void {
+  practiceKind(enabled ? { ...NO_BANS, power: true } : undefined, () => T("Practice"));
+}
+function practiceKind(constraints: Constraints | undefined, label: () => string, rounds = 5): void {
+  if (app.setup !== "practice" || !app.config) return;
+  app.config.constraints = constraints;
+  app.config.rounds = rounds;
+  app.config.modeLabel = label;
+  sound("ui-confirm");
+}
+export function setPracticeDrill(): void { practiceKind({ ...NO_BANS, drill: true }, () => T("Target drill"), 10); }
+export function setPracticeEndless(): void { practiceKind({ ...NO_BANS, endless: true }, () => T("Endless keeper")); }
+const NO_BANS = { bannedCurves: [], bannedHeights: [], bannedColumns: [], timeLimitMs: 0 };
+export function setPracticeFreeKick(enabled: boolean): void {
+  practiceKind(enabled ? { ...NO_BANS, freeKick: true } : undefined, enabled ? () => T("Free kicks") : () => T("Practice"));
+}
 export function setupChallenge(): void {
   app.appState = "mode-select";
   app.setup = "challenge";
@@ -323,6 +350,7 @@ function enterOnlineMatch(room: Room): void {
   app.hostedLastTick = -1;
   app.config = { seed: 0, rounds: 5, aiDifficulty: 1, goal: "win", modeLabel: () => T("Online Match") };
   m.connect();
+  render.setFreeKick(false);
   render.resetPositions();
   render.setView("shoot", true);
   app.appState = "active";
@@ -366,7 +394,7 @@ function roomsConfirm(): void {
   if (app.hostedWaiting !== me) { alertUser(T("Waiting for opponent.")); return; }
   if (!app.sel.zone) { alertUser(T("Pick a goal zone first.")); sound("invalid"); return; }
   const keeper = st.phase === "keeper";
-  const params = keeper ? { dir: app.sel.zone.dir, height: app.sel.zone.height, timing: app.sel.timing } : { dir: app.sel.zone.dir, height: app.sel.zone.height, curve: app.sel.curve };
+  const params = keeper ? { dir: app.sel.zone.dir, height: app.sel.zone.height, timing: app.sel.timing } : { dir: app.sel.zone.dir, height: app.sel.zone.height, curve: app.sel.curve, ...powerParam() };
   sound(keeper ? "dive-committed" : "kick");
   haptic(20);
   m.send({ type: keeper ? "dive" : "shoot", tick: st.tick, id: `c${st.tick}-${me}`, params });
@@ -404,6 +432,7 @@ function roomsResults(): void {
 
 // ------------------------------------------------------------------ learn (bootstrap.js startLearn / advanceLearn)
 export function startLearn(): void {
+  render.setFreeKick(false);
   app.mode = "learn";
   app.learnStep = 0;
   app.hotseat = false;
@@ -441,14 +470,16 @@ function startMatch(): void {
   const c = app.config!;
   app.appState = "preparing";
   app.match = SessionMod.createSession({
-    seed: c.seed, rounds: c.rounds, constraints: c.constraints ?? null, build: BUILD, contentVersion: Content.CONTENT_VERSION, mode: app.mode!,
+    seed: c.seed, rounds: c.rounds, constraints: withRatings(c.constraints), build: BUILD, contentVersion: Content.CONTENT_VERSION, mode: app.mode!,
     ai: app.hotseat ? null : { side: "B", difficulty: c.aiDifficulty || 0 },
   });
+  lastKickEvent = null;
   app.humanSides = app.hotseat ? ["A", "B"] : ["A"];
   SessionMod.begin(app.match, platform.nowMs());
   app.results = null;
   app.resolving = false;
   app.paused = false;
+  render.setFreeKick(c.constraints?.freeKick === true);
   render.resetPositions();
   render.setView("shoot", true);
   countdown(() => {
@@ -535,6 +566,8 @@ function autoCommit(): void {
     const first = Rules.legalActions(st)[0];
     app.sel.zone = first ? { dir: first.params.dir!, height: first.params.height! } : { dir: "center", height: "low" };
     app.sel.curve = "none";
+    app.sel.power = "normal";
+    app.sel.feint = false;
   }
   announce(T("Time expired — default choice committed."));
   confirmSelection();
@@ -542,7 +575,8 @@ function autoCommit(): void {
 
 // ------------------------------------------------------------------ selection / commit
 function resetSelection(): void {
-  app.sel = { zone: null, curve: "none", timing: "on" };
+  { const st = currentState(); render.setRing(st && !st.over ? Rules.ringFor(st) : null); }
+  app.sel = { zone: null, curve: "none", timing: "on", power: "normal", feint: false };
   render.showZoneHighlight(app.cursorShown ? app.cursor : null);
 }
 export function currentState(): State | null { return app.match ? app.match.state : app.hostedState; }
@@ -556,7 +590,7 @@ export function pickZone(zone: Zone): void {
   const st = currentState();
   if (!st || st.over) return;
   if (st.phase !== "keeper") {
-    const test = Rules.isLegalShot(st, { dir: zone.dir, height: zone.height, curve: app.sel.curve });
+    const test = Rules.isLegalShot(st, { dir: zone.dir, height: zone.height, curve: app.sel.curve, ...powerParam() });
     if (!test.ok) { alertUser(T("Invalid target: {reason}", { reason: explainReason(test.reason!) })); sound("invalid"); return; }
   }
   app.sel.zone = zone;
@@ -567,6 +601,13 @@ export function pickZone(zone: Zone): void {
   announce(selectionText());
 }
 export function setCurve(c: string): void { app.sel.curve = c; sound("ui-confirm"); }
+export function setPower(p: string): void { app.sel.power = p; sound("ui-confirm"); announce(selectionText()); }
+export function toggleFeint(): void { app.sel.feint = !app.sel.feint; sound("ui-confirm"); announce(selectionText()); }
+function powerParam(): { power?: string; feint?: true } {
+  if (!currentState()?.constraints.power) return {};
+  return { ...(app.sel.power !== "normal" ? { power: app.sel.power } : {}), ...(app.sel.feint ? { feint: true as const } : {}) };
+}
+function shootingWithPower(): boolean { return app.panels === "shoot" && currentState()?.constraints.power === true; }
 export function setTiming(t: string): void { app.sel.timing = t; sound("ui-confirm"); }
 function cycleCurve(d: number): void {
   const cs = Rules.CURVES;
@@ -577,9 +618,10 @@ export function selection(): { text: string; ok: boolean } {
   const st = currentState();
   if (!st || !app.sel.zone) return { text: T("No zone selected"), ok: false };
   if (st.phase === "keeper") return { text: T("Dive {zone} · {timing}", { zone: zoneName(app.sel.zone), timing: w(app.sel.timing) }), ok: true };
-  const test = Rules.isLegalShot(st, { dir: app.sel.zone.dir, height: app.sel.zone.height, curve: app.sel.curve });
+  const test = Rules.isLegalShot(st, { dir: app.sel.zone.dir, height: app.sel.zone.height, curve: app.sel.curve, ...powerParam() });
   return {
     text: T("Shot {zone}", { zone: zoneName(app.sel.zone) }) + (app.sel.curve !== "none" ? " · " + T("curve {dir}", { dir: w(app.sel.curve) }) : "") +
+      (st.constraints.power && app.sel.power !== "normal" ? " · " + w(app.sel.power) : "") + (st.constraints.power && app.sel.feint ? " · " + T("Feint") : "") + (Rules.ringFor(st) ? " · " + T("Ring: {zone}", { zone: zoneName(Rules.ringFor(st)!) }) : "") +
       (test.ok ? "" : " — " + explainReason(test.reason!)),
     ok: test.ok,
   };
@@ -604,7 +646,7 @@ export function confirmSelection(): void {
     res = SessionMod.submit(app.match, "dive", Rules.keeperSide(st), { dir: app.sel.zone.dir, height: app.sel.zone.height, timing: app.sel.timing });
     performed = "dive";
   } else {
-    res = SessionMod.submit(app.match, "shoot", st.shooter, { dir: app.sel.zone.dir, height: app.sel.zone.height, curve: app.sel.curve });
+    res = SessionMod.submit(app.match, "shoot", st.shooter, { dir: app.sel.zone.dir, height: app.sel.zone.height, curve: app.sel.curve, ...powerParam() });
     performed = "shoot";
   }
   if (!res.ok) { alertUser(T("Invalid action: {reason}", { reason: explainReason(res.reason!) })); sound("invalid"); return; }
@@ -618,7 +660,19 @@ export function confirmSelection(): void {
 
 // ------------------------------------------------------------------ resolution → results
 let postKick = 0, postKickFn: () => void = () => {};
+export let lastKickEvent: KickEvent | null = null;
+/** Replay the last kick in slow motion (the selection stays as it was). */
+export function replayLastKick(): void {
+  const ev = lastKickEvent;
+  if (!ev || app.resolving || !myTurn()) return;
+  app.resolving = true;
+  announce(T("Replay kick"));
+  render.resetPositions();
+  render.playKick(ev, () => { render.resetPositions(); app.resolving = false; }, 3);
+}
 function animateResolution(ev: KickEvent, next: () => void): void {
+  lastKickEvent = ev;
+  lastOutcome = null;
   app.resolving = true;
   app.appState = "resolving";
   setPanels(null);
@@ -627,10 +681,11 @@ function animateResolution(ev: KickEvent, next: () => void): void {
   render.playKick(ev, () => {
     app.resolving = false;
     app.appState = "active";
-    const word = ev.outcome === "goal" ? T("GOAL") : ev.outcome === "saved" ? T("SAVED") : T("OFF TARGET");
+    const word = ev.outcome === "goal" ? (ev.ringHit ? T("RING GOAL +2") : T("GOAL")) : ev.outcome === "ringmiss" ? T("RING MISSED") : ev.outcome === "saved" ? T("SAVED") : ev.outcome === "blocked" ? T("WALL BLOCK") : T("OFF TARGET");
     lastOutcome = { text: word, until: now() + 1.2, kind: ev.outcome };
     announce(`${word} — ${describeKick(ev)}`);
-    sound(ev.outcome === "goal" ? "goal" : ev.outcome === "saved" ? "save" : "offtarget");
+    if (ev.outcome === "blocked") sound("kick", "WALL BLOCK");
+    else sound(ev.outcome === "goal" ? "goal" : ev.outcome === "saved" ? "save" : "offtarget");
     if (ev.outcome === "goal") haptic(80);
     app.resolving = true; // the pause after the kick: input stays locked
     postKickFn = () => {
@@ -713,6 +768,9 @@ function onMatchOver(): void {
     const stg = c.stage;
     if (stageGoalMet(stg, st)) {
       if (!s.journeyDone.includes(stg.id)) s.journeyDone.push(stg.id);
+      // medals: bronze for the goal, silver for winning by two, gold for a clean sheet
+      const medal = 1 + (st.scoreA - st.scoreB >= 2 ? 1 : 0) + (st.scoreB === 0 ? 1 : 0);
+      s.medals = { ...(s.medals ?? {}), [stg.id]: Math.max(medal, s.medals?.[stg.id] ?? 0) };
       if (s.journeyDone.length >= 10) unlock("journey_10");
       if (s.journeyDone.length >= 40) unlock("journey_40");
       const nDone = s.journeyDone.length;
@@ -736,7 +794,7 @@ function onMatchOver(): void {
   const hash = Rules.hashState(st);
   const env = m.envelope.result;
   const r: Results = {
-    headline: () => (hot ? (st.winner === "A" ? T("Player A wins!") : T("Player B wins!")) : humanWon ? T("You win!") : T("Rival wins")),
+    headline: () => (st.constraints.drill ? T("{n} of {total} rings", { n: st.scoreA, total: st.rounds }) : st.constraints.endless ? T("Run over: {n} goals", { n: st.scoreA }) : hot ? (st.winner === "A" ? T("Player A wins!") : T("Player B wins!")) : humanWon ? T("You win!") : T("Rival wins")),
     nameA: () => (hot ? T("Player A") : T("You")),
     nameB: () => (hot ? T("Player B") : T("Rival")),
     breakdown: env ? env.breakdown : Rules.breakdown(st),
@@ -794,6 +852,7 @@ export function leaveToTitle(): void {
   app.hostedState = null;
   setPanels(null);
   app.appState = "title";
+  render.setFreeKick(false);
   render.resetPositions();
   render.setView("shoot", true);
   open("title", "btn-play");
@@ -839,14 +898,16 @@ export function hudText(): { mode: string; objective: string; phase: string } {
   }
   let objective: string;
   if (app.mode === "learn") objective = learnInstruction() || T("Tutorial complete — finish the set!");
+  else if (st.constraints.solo) objective = ml(app.config) || T("Match");
   else if (app.config && app.config.goal && app.mode !== "play") objective = T("Goal: {goal}", { goal: T(GOAL[app.config.goal] ?? app.config.goal) }) + " · " + ml(app.config);
   else objective = ml(app.config) || T("Match");
-  const phaseText = st.phase === "keeper" || st.phase === "over"
+  const phaseText = st.constraints.solo ? T("Your kick") : st.phase === "keeper" || st.phase === "over"
     ? (app.hotseat ? T("{name} keeping", { name: keeperName(st) }) : (Rules.keeperSide(st) === "A" ? T("Your dive") : T("Rival guards")))
     : (app.hotseat ? T("{name} shooting", { name: shooterName(st) }) : (st.shooter === "A" ? T("Your kick") : T("Rival shoots")));
   return {
     mode: ml(app.config) || "Spot Kick", objective,
-    phase: phaseText + " · " + T("kick {n} of {total}", { n: Math.min(st.kicksA + st.kicksB + 1, st.rounds * 2), total: st.rounds * 2 }) + (st.suddenDeath ? " · " + T("SUDDEN DEATH") : ""),
+    phase: st.constraints.freeKick && app.resolving && lastOutcome ? lastOutcome.text
+      : phaseText + " · " + (st.constraints.solo ? T("kick {n} of {total}", { n: st.constraints.drill ? Math.min(st.kicksA + 1, st.rounds) : st.kicksA + 1, total: st.constraints.drill ? st.rounds : "∞" }) : T("kick {n} of {total}", { n: Math.min(st.kicksA + st.kicksB + 1, st.rounds * 2), total: st.rounds * 2 })) + (st.suddenDeath ? " · " + T("SUDDEN DEATH") : ""),
   };
 }
 
@@ -886,9 +947,9 @@ onAction((e) => {
     case "low": app.cursor.height = "low"; break;
     case "curve_left": later(() => cycleCurve(-1)); return;
     case "curve_right": later(() => cycleCurve(1)); return;
-    case "early": later(() => setTiming("early")); return;
-    case "on_time": later(() => setTiming("on")); return;
-    case "late": later(() => setTiming("late")); return;
+    case "early": later(() => (shootingWithPower() ? setPower("soft") : setTiming("early"))); return;
+    case "on_time": later(() => (shootingWithPower() ? setPower("normal") : setTiming("on"))); return;
+    case "late": later(() => (shootingWithPower() ? setPower("hard") : setTiming("late"))); return;
     case "confirm": later(() => { if (app.sel.zone) confirmSelection(); else pickZone({ ...app.cursor }); }); return;
   }
   app.cursor = { dir: cols[i]!, height: app.cursor.height };

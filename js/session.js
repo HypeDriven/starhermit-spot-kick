@@ -87,10 +87,11 @@
     const out = [];
     if (!session.ai || session.state.over) return out;
     const side = session.ai.side;
-    const diff = session.ai.difficulty || 0;
     let guard = 0;
     while (!session.state.over && guard++ < 4) {
       const st = session.state;
+      // the endless keeper sharpens with every goal: Casual, then Club from 3, Sharp from 6
+      const diff = st.constraints.endless ? Math.min(2, Math.floor(st.scoreA / 3)) : (session.ai.difficulty || 0);
       if (st.phase === 'keeper' && rules.keeperSide(st) === side) {
         out.push(submit(session, 'dive', side, rules.aiChooseDive(st, diff)));
       } else if (st.phase === 'shooter' && st.shooter === side) {

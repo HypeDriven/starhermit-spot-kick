@@ -37,15 +37,15 @@ import { bindings, requestRebind } from "starhermit:input";
 import * as draw from "starhermit:draw";
 import * as ui from "starhermit:ui";
 import { Content, Progress, type Stage, type Zone } from "./classic.ts";
-import { T } from "./i18n.ts";
+import { N, T } from "./i18n.ts";
 import * as platform from "./platform.ts";
 import * as render from "./render.ts";
 import {
   app, canUndo, cancelOnline, clockText, closeHelp, closeOverlay, confirmSelection, createOnline, currentState, currentTheme, dailyStage,
   doUndo, fresh, hudText, invite, journeyState, later, leaveToTitle, myTurn, nextMatch, pause, pickChallenge, pickStage, pickZone,
-  replayMatch, resetCamera, resume, selection, setCurve, setDifficulty, setHotseat, setTiming, setupChallenge, setupDaily, setupJourney,
+  replayMatch, resetCamera, resume, selection, setCurve, setPower, replayLastKick, lastKickEvent, toggleFeint, setDifficulty, setHotseat, setPracticeFreeKick, setPracticePower, setPracticeDrill, setPracticeEndless, setTiming, setupChallenge, setupDaily, setupJourney,
   setupOnline, setupPlay, setupPractice, showHelp, showSettings, signIn, skipAnim, sound, stageLocked, stageName, stageRulesText,
-  startConfiguredMatch, startLearn, view, zoneName,
+  save, startConfiguredMatch, startLearn, view, zoneName,
 } from "./main.ts";
 import { token } from "./style.ts";
 
@@ -228,17 +228,40 @@ function setupPage(wd: number, L: Layout): void {
     case "journey": journeyGrid(bw, L); break;
     case "practice": {
       para(T("Unranked. Undo allowed. No effect on ratings or journey."), bw, "center-dim", "practice-desc");
+      const free = c?.constraints?.freeKick === true, pow = c?.constraints?.power === true, drill = c?.constraints?.drill === true, endless = c?.constraints?.endless === true;
+      segRow("practice-kicks", [
+        { id: "practice-penalties", text: T("Penalties"), selected: !free && !pow && !drill && !endless, act: () => setPracticeFreeKick(false), quiet: true },
+        { id: "practice-free-kicks", text: T("Free kicks"), selected: free, act: () => setPracticeFreeKick(true), quiet: true },
+        { id: "practice-power", text: T("Power shots"), selected: pow, act: () => setPracticePower(true), quiet: true },
+      ], bw, "btn-seg");
+      segRow("practice-runs", [
+        { id: "practice-drill", text: T("Target drill"), selected: drill, act: () => setPracticeDrill(), quiet: true },
+        { id: "practice-endless", text: T("Endless keeper"), selected: endless, act: () => setPracticeEndless(), quiet: true },
+      ], bw, "btn-seg");
+      if (drill) para(T("Ten balls, no keeper: pass through the gold ring to score."), bw, "center-dim", "drill-rule");
+      if (endless) para(T("Shoot until the keeper stops you. The keeper sharpens every three goals."), bw, "center-dim", "endless-rule");
+      if (free) para(T("Curve around the jumping wall."), bw, "center-dim", "free-kick-rule");
+      if (pow) para(T("Soft shots are gathered late; hard shots beat an on-time dive but may miss the frame."), bw, "center-dim", "power-rule");
+      if (pow) para(T("Feint wrong-foots an early dive but may spoil the strike."), bw, "center-dim", "feint-rule");
       const cur = c?.aiDifficulty ?? 1;
       segRow("diff", Content.PRACTICE_DIFFICULTIES.map((d) => ({ id: `diff-${d.id}`, text: T(d.name), selected: d.id === cur, act: () => setDifficulty(d.id), quiet: true })), bw, "btn-seg");
       para(T(Content.PRACTICE_DIFFICULTIES[cur]!.blurb), bw, "center-dim", "diff-blurb");
       break;
     }
     case "challenge": {
-      ui.column("challenges", () => {
-        Content.CHALLENGES.forEach((ch, i) => button({
-          id: `challenge-${i}`, text: `${T(ch.name)} — ${T(ch.blurb ?? "")}`, style: "btn-stage", width: bw, selected: c?.challenge?.id === ch.id, act: () => pickChallenge(ch), quiet: true,
-        }));
-      }, { spacing: 8, width: bw });
+      const day = Content.utcDay(new Date(platform.nowMs()));
+      const season = Content.seasonFor(day);
+      const list = Content.challengeList(day);
+      para(T("Season {year} Q{q}: three new kicks until the next quarter.", { year: season.year, q: season.quarter }), bw, "center-dim", "season-note");
+      const col = (): void => {
+        lastSize.set("challenges", ui.column("challenges", () => {
+          list.forEach((ch, i) => button({
+            id: `challenge-${i}`, text: `${T(ch.name)} — ${T(ch.blurb ?? "")}`, style: "btn-stage", width: bw - 14, selected: c?.challenge?.id === ch.id, act: () => pickChallenge(ch), quiet: true,
+          }));
+        }, { spacing: 8, width: bw - 14 }));
+      };
+      const maxH = 0.5 * L.lh;
+      ui.scrollArea("challenge-scroll", { width: bw, height: Math.min(maxH, hOf("challenges", L, maxH) + 8) }, col);
       break;
     }
     case "online": onlineBody(bw); break;
@@ -251,6 +274,7 @@ function setupPage(wd: number, L: Layout): void {
 function segRow(id: string, list: Btn[], wd: number, style: string): void {
   ui.row(`${id}-group`, () => flow(id, list.map((b) => ({ ...b, style })), wd), { width: wd, justify: "center" });
 }
+const STADIUMS = [N("Training Ground"), N("Floodlit Park"), N("Pressure Dome"), N("Grand Final Arena")];
 function journeyGrid(wd: number, L: Layout): void {
   const { done } = journeyState();
   const gap = 8, min = 140;
@@ -260,16 +284,21 @@ function journeyGrid(wd: number, L: Layout): void {
   const picked = app.config?.stage?.id ?? null;
   const grid = (): void => {
     lastSize.set("stage-grid", ui.column("stage-grid", () => {
-      for (let r = 0; r * cols < J.length; r++) {
-        ui.row(`stage-r${r}`, () => {
-          for (let i = r * cols; i < Math.min(J.length, (r + 1) * cols); i++) {
-            const st = J[i]!;
-            const isDone = done.has(st.id), locked = stageLocked(i, done);
-            const name = stageName(st);
-            button({ id: `stage-${i + 1}`, text: (isDone ? "✓ " : "") + name, name, style: isDone ? "btn-stage-done" : "btn-stage", width: cw,
-              disabled: locked, selected: st.id === picked, act: () => pickStage(st as Stage), quiet: true });
-          }
-        }, { spacing: gap });
+      const medals = save().medals ?? {};
+      for (let b = 0; b * 10 < J.length; b++) {
+        const total = J.slice(b * 10, b * 10 + 10).reduce((n, st) => n + (medals[st.id] ?? 0), 0);
+        para(T("{name} · {n} of 30 medals", { name: T(STADIUMS[b] ?? STADIUMS[0]!), n: total }), wd - 14, "legend", `stadium-${b + 1}`);
+        for (let r = 0; b * 10 + r * cols < Math.min(J.length, b * 10 + 10); r++) {
+          ui.row(`stage-r${b}-${r}`, () => {
+            for (let i = b * 10 + r * cols; i < Math.min(J.length, b * 10 + 10, b * 10 + (r + 1) * cols); i++) {
+              const st = J[i]!;
+              const isDone = done.has(st.id), locked = stageLocked(i, done);
+              const name = stageName(st);
+              button({ id: `stage-${i + 1}`, text: (isDone ? "✓ " : "") + name + (medals[st.id] ? " " + "★".repeat(medals[st.id]!) : ""), name, style: isDone ? "btn-stage-done" : "btn-stage", width: cw,
+                disabled: locked, selected: st.id === picked, act: () => pickStage(st as Stage), quiet: true });
+            }
+          }, { spacing: gap });
+        }
       }
     }, { spacing: gap, width: wd - 14 }));
   };
@@ -356,6 +385,7 @@ function actionList(): Btn[] {
     { id: "btn-pause", text: "❚❚", name: T("Pause"), style: "btn-hud", act: pause, quiet: true },
     { id: "btn-skip", text: "⏭", name: T("Skip animation"), style: "btn-hud", act: skipAnim, quiet: true },
   ];
+  if (lastKickEvent && !app.resolving) list.push({ id: "btn-replay-kick", text: "↺", name: T("Replay kick"), style: "btn-hud", act: replayLastKick, quiet: true });
   if (canUndo()) list.push({ id: "btn-undo", text: T("Undo"), style: "btn-hud", act: doUndo, quiet: true });
   list.push({ id: "btn-camera", text: "⌂", name: T("Reset camera"), style: "btn-hud", act: resetCamera, quiet: true });
   if (platform.options.leftHanded) list.reverse();
@@ -391,14 +421,20 @@ function trayPanel(kind: "shoot" | "dive" | "wait", L: Layout, pw: number): ui.R
     const segStyle = small ? "btn-seg-sm" : "btn-seg";
     const list: Btn[] = keeper
       ? [["early", T("Early")], ["on", T("On time")], ["late", T("Late")]].map(([v, l]) => ({ id: `timing-${v}`, text: l!, style: segStyle, selected: app.sel.timing === v, act: () => setTiming(v!), quiet: true }))
-      : [["left", T("Curve ↰")], ["none", T("Straight")], ["right", T("Curve ↱")]].map(([v, l]) => ({ id: `curve-${v}`, text: l!, style: segStyle, selected: app.sel.curve === v, act: () => setCurve(v!), quiet: true }));
+      : [["left", T("Curve ↰")], ["none", T("Straight")], ["right", T("Curve ↱")], ...(currentState()?.constraints.freeKick ? [["lob", T("Lob ⤴")]] : [])].map(([v, l]) => ({ id: `curve-${v}`, text: l!, style: segStyle, selected: app.sel.curve === v, act: () => setCurve(v!), quiet: true }));
     ui.row(`${kind}-seg`, () => { for (const b of list) button(b); }, { spacing: small ? 4 : 8 });
+    if (!keeper && currentState()?.constraints.power) {
+      const pw: Btn[] = [["soft", T("Soft")], ["normal", T("Normal")], ["hard", T("Hard")]].map(([v, l]) => ({ id: `power-${v}`, text: l!, style: segStyle, selected: app.sel.power === v, act: () => setPower(v!), quiet: true }));
+      pw.push({ id: "power-feint", text: T("Feint"), style: segStyle, selected: app.sel.feint, act: () => toggleFeint(), quiet: true });
+      ui.row(`${kind}-power`, () => { for (const b of pw) button(b); }, { spacing: small ? 4 : 8 });
+    }
   };
   const confirm = (): void => button({
     id: keeper ? "btn-confirm-dive" : "btn-confirm-shot", text: keeper ? T("Dive!") : T("Kick!"), style: small ? "btn-confirm-sm" : "btn-confirm",
     disabled: !sel.ok, act: () => { ui.setFocus(null); confirmSelection(); }, quiet: true,
   });
-  const label = keeper ? T("Read the shot: pick a zone and dive timing.") : T("Aim: tap a goal zone (on the goal or below), choose curve, confirm.");
+  const label = keeper ? T("Read the shot: pick a zone and dive timing.") : currentState()?.constraints.freeKick
+    ? T("Curve around the jumping wall.") : T("Aim: tap a goal zone (on the goal or below), choose curve, confirm.");
   const inner = pw - 32;
   if (small) {
     return ui.column(`panel-${kind}`, () => {
@@ -441,7 +477,7 @@ function captions(L: Layout, bottom: number): void {
 }
 
 // ------------------------------------------------------------------ results (screen-results)
-const TERMINAL: Record<string, string> = { mathematical: "decided before the last kick", "decided-regular": "after regulation kicks", "decided-sudden-death": "in sudden death", forfeit: "a player left the match" };
+const TERMINAL: Record<string, string> = { mathematical: "decided before the last kick", "decided-regular": "after regulation kicks", "decided-sudden-death": "in sudden death", forfeit: "a player left the match", "drill-complete": "all balls taken", "situation-complete": "all balls taken", "endless-over": "the keeper ended the run" };
 function resultsPage(wd: number, L: Layout): void {
   const r = app.results;
   if (!r) return;
@@ -460,6 +496,8 @@ function resultsPage(wd: number, L: Layout): void {
         ["Goals", b.goals], ["Saves", b.saves], ["Perfect kicks", b.perfectKicks], ["Off target", b.offTarget], ["Invalid actions", b.invalidActions], ["Kicks taken", b.kicks],
       ];
       rows.forEach(([k, v], i) => row(`res-${i}`, [T(k), String(v.A), String(v.B)], "td"));
+      if (b.rings) row("res-rings", [T("Ring goals"), String(b.rings.A), String(b.rings.B)], "td");
+      if (b.blocked) row("res-blocked", [T("Blocked by wall"), String(b.blocked.A), String(b.blocked.B)], "td");
       para(T("Ended: {reason}", { reason: T(TERMINAL[b.terminalReason ?? ""] ?? b.terminalReason ?? "") }) + (b.suddenDeath ? " · " + T("sudden death") : "") +
         (r.elapsedMs ? ` · ${Math.round(r.elapsedMs / 1000)}s` : ""), iw, "dim", "results-ended");
     }

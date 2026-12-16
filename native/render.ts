@@ -35,7 +35,7 @@ import {
   renderer, scene, type Material, type Object3D, type Texture,
 } from "starhermit:scene";
 import { OffscreenCanvas, type OffscreenCanvasRenderingContext2D } from "starhermit:canvas";
-import type { KickEvent, Theme, Zone } from "./classic.ts";
+import { Rules, type KickEvent, type Theme, type Zone } from "./classic.ts";
 import { crowdCount, MOTE_MAX, CROWD_MAX, CROWD_SPARSE, type Look } from "./quality.ts";
 
 /** render.js FRAME: framing constants. */
@@ -78,6 +78,7 @@ let built: Look["budget"] | null = null;
 let root: Group | null = null;
 let keyLight: DirectionalLight | null = null, hemi: HemisphereLight | null = null;
 let keeper: Group | null = null, keeperRig: Group | null = null, ball: Mesh | null = null;
+let freeKick = false, wall: Group | null = null, freeSpot: Mesh | null = null;
 let netPlain: LineSegments | null = null, netDetail: LineSegments | null = null;
 let crowd: InstancedMesh | null = null, crowdFull: BufferGeometry | null = null, crowdSparse: BufferGeometry | null = null;
 let atmosphere: Group | null = null, motes: Points | null = null;
@@ -93,6 +94,8 @@ let reducedMotion = false;
 const U = { uTime: { value: 0 }, uBob: { value: 0 } };
 const keeperHome = new Vector3(0, 0, FRAME.GOAL_Z + 0.4);
 const ballHome = new Vector3(FRAME.SPOT.x, FRAME.SPOT.y, FRAME.SPOT.z);
+const { FREE_KICK } = Rules;
+const wallContact = 1 - (FREE_KICK.wallZ + FREE_KICK.ballRadius) / FREE_KICK.spotZ;
 let moteBase = new Float32Array(0);
 let shakeRnd = lcg(0x5a4e);
 
@@ -178,6 +181,8 @@ export function build(t: Theme): void {
   tex = {};
   built = look.budget;
   root = new Group();
+  wall = null;
+  freeSpot = null;
   const horizon = new Color(t.sky).lerp(new Color(t.accent), 0.12).multiplyScalar(1.9);
   tex.sky = track(canvasTex(4, 256, (g, w, h) => {
     const grad = g.createLinearGradient(0, 0, 0, h);
@@ -211,6 +216,7 @@ export function build(t: Theme): void {
   buildGoal(t);
   buildKeeper(t);
   buildBall();
+  if (freeKick) buildWall();
   buildStands(t);
   buildZoneHighlight(t);
   flushStatics();
@@ -399,6 +405,43 @@ function buildBall(): void {
   ball.castShadow = true;
   ball.position.copy(ballHome);
   root!.add(ball);
+}
+
+function buildWall(): void {
+  const defenders = new Group();
+  const kit = litMat({ color: 0x318ab6, roughness: 0.8 });
+  const shorts = litMat({ color: 0x18273b, roughness: 0.8 });
+  const skin = litMat({ color: 0xc2835f, roughness: 0.8 });
+  const torso = track(new CapsuleGeometry(0.22, 0.45, 3, 8));
+  const lower = track(new BoxGeometry(0.38, 0.29, 0.25));
+  const leg = track(new BoxGeometry(0.14, 0.57, 0.15));
+  const head = track(new SphereGeometry(0.145, 8, 6));
+  const add = (geometry: BufferGeometry, material: Material, x: number, y: number): void => {
+    const mesh = new Mesh(geometry, material);
+    mesh.position.set(x, y, 0);
+    mesh.castShadow = true;
+    defenders.add(mesh);
+  };
+  for (const x of [-0.64, 0, 0.64]) {
+    add(torso, kit, x, 1.11);
+    add(lower, shorts, x, 0.68);
+    add(leg, kit, x - 0.105, 0.29);
+    add(leg, kit, x + 0.105, 0.29);
+    add(head, skin, x, 1.65);
+  }
+  defenders.position.z = FREE_KICK.wallZ - 0.15;
+  wall = defenders;
+  freeSpot = new Mesh(track(new RingGeometry(0.29, 0.34, 20)), litMat({ color: 0xf1f2e4, roughness: 0.8 }));
+  freeSpot.rotation.x = -Math.PI / 2;
+  freeSpot.position.set(0, 0.012, FREE_KICK.spotZ);
+  root!.add(wall, freeSpot);
+}
+
+export function setFreeKick(enabled: boolean): void {
+  freeKick = enabled;
+  if (enabled && root && !wall) { buildWall(); applyQuality(); }
+  if (wall) wall.visible = enabled;
+  if (freeSpot) freeSpot.visible = enabled;
 }
 
 /** Stepped terrace profile extruded along x (render.js terraceGeo). */
@@ -641,6 +684,17 @@ export function zoneCenter(zone: Zone): Vector3 {
   const y = zone.height === "high" ? FRAME.GOAL_H * 0.75 : FRAME.GOAL_H * 0.25;
   return new Vector3(x, y, FRAME.GOAL_Z);
 }
+let ringMesh: Mesh | null = null;
+/** The gold ring a kick can score double through (ring kick / target drill), or hidden. */
+export function setRing(zone: Zone | null): void {
+  if (!root) return;
+  if (!ringMesh) {
+    ringMesh = new Mesh(track(new RingGeometry(0.5, 0.64, 40)), track(new MeshBasicMaterial({ color: 0xffd23f, side: DoubleSide, transparent: true, opacity: 0.95, depthWrite: false })));
+    root.add(ringMesh);
+  }
+  ringMesh.visible = !!zone;
+  if (zone) { ringMesh.position.copy(zoneCenter(zone)); ringMesh.position.z = FRAME.GOAL_Z - 0.08; }
+}
 export function showZoneHighlight(zone: Zone | null): void {
   if (!zoneHighlight) return;
   if (!zone) { zoneHighlight.visible = false; return; }
@@ -697,7 +751,9 @@ function applyViewOffset(): void {
   camera.updateProjectionMatrix();
 }
 function fittedTarget(v: "shoot" | "keep"): { pos: Vector3; look: Vector3 } {
-  const t = v === "keep" ? FRAME.CAM_KEEP : FRAME.CAM_SHOOT;
+  const t = v === "keep" ? FRAME.CAM_KEEP : freeKick
+    ? { x: 0, y: 4.6, z: 26.5, lx: 0, ly: 1.4, lz: 5 }
+    : FRAME.CAM_SHOOT;
   const pos = new Vector3(t.x, t.y, t.z), lk = new Vector3(t.lx, t.ly, t.lz);
   const probe = new PerspectiveCamera(camera.fov, camera.aspect || 1, 0.1, 220);
   const pad = 0.9;
@@ -705,7 +761,7 @@ function fittedTarget(v: "shoot" | "keep"): { pos: Vector3; look: Vector3 } {
   for (const x of [-FRAME.GOAL_W / 2 - pad, FRAME.GOAL_W / 2 + pad]) for (const y of [-0.2, FRAME.GOAL_H + pad]) pts.push(new Vector3(x, y, FRAME.GOAL_Z));
   // the ball on the spot stays in frame too, except in very short views where the goal needs all the height
   const shortView = camera.view ? camera.view.fullHeight / uiScale < 300 : false;
-  if (v !== "keep" && !shortView) pts.push(new Vector3(0, 0, FRAME.SPOT.z + 0.6));
+  if (v !== "keep" && (!shortView || freeKick)) pts.push(new Vector3(0, 0, (freeKick ? FREE_KICK.spotZ : FRAME.SPOT.z) + 0.6));
   const dir = pos.clone().sub(lk).normalize();
   const q = new Vector3();
   const d0 = pos.distanceTo(lk);
@@ -742,24 +798,28 @@ export function currentCamera(): "shoot" | "keep" { return currentView; }
 // ---------------------------------------------------------------- the kick (render.js playKick / updateAnim / skip)
 interface Anim {
   t: number; dur: number; ballFrom: Vector3; ballTo: Vector3; curve: string; keeperFrom: Vector3; keeperTo: Vector3; keeperRot: number;
+  flight: { event: KickEvent; end: number; miss: boolean } | null;
   onDone: (() => void) | null;
 }
 let anim: Anim | null = null;
 export function animating(): boolean { return !!anim; }
 /** Plays a resolved kick: the ball flies to its zone (or wide), the keeper dives; onDone at the end. */
-export function playKick(ev: KickEvent, onDone: () => void): void {
+export function playKick(ev: KickEvent, onDone: () => void, slow = 1): void {
   if (!ball || !keeper) { onDone(); return; }
-  const dur = reducedMotion ? 0.35 : 0.9;
-  const target = ev.outcome === "offtarget"
+  const blocked = ev.outcome === "blocked";
+  const flight = ev.freeKick ? { event: ev, end: blocked ? wallContact : 1, miss: !!ev.miss || ev.outcome === "offtarget" } : null;
+  const dur = (reducedMotion ? 0.35 : blocked ? 0.62 : 0.9) * slow;
+  const last = flight ? Rules.freeKickFlight(ev.shot, ev.finalCol, flight.end, flight.miss) : null;
+  const target = last ? new Vector3(last.x, last.y, last.z) : ev.outcome === "offtarget"
     ? new Vector3((ev.finalCol === "left" ? -1 : ev.finalCol === "right" ? 1 : 0.4) * (FRAME.GOAL_W / 2 + 1.4),
       ev.shot.height === "high" ? FRAME.GOAL_H + 0.9 : 0.5, FRAME.GOAL_Z - 2.2)
     : zoneCenter({ dir: ev.finalCol, height: ev.shot.height });
   const diveX = COLS.indexOf(ev.dive.dir as (typeof COLS)[number]) - 1;
-  const diveTarget = new Vector3(diveX * 2.6, ev.dive.height === "high" ? 1.5 : 0.55, FRAME.GOAL_Z + 0.4);
+  const diveTarget = blocked ? keeper.position.clone() : new Vector3(diveX * 2.6, ev.dive.height === "high" ? 1.5 : 0.55, FRAME.GOAL_Z + 0.4);
   anim = {
     t: 0, dur, ballFrom: ball.position.clone(), ballTo: target, curve: ev.shot.curve,
-    keeperFrom: keeper.position.clone(), keeperTo: diveTarget, keeperRot: diveX * (ev.dive.height === "high" ? 1.1 : 0.7),
-    onDone,
+    keeperFrom: keeper.position.clone(), keeperTo: diveTarget, keeperRot: blocked ? 0 : diveX * (ev.dive.height === "high" ? 1.1 : 0.7),
+    flight, onDone,
   };
   if (!reducedMotion) shakeAmp = ev.outcome === "goal" ? 0.06 : 0.03;
   if (reducedMotion) skip(); // settle instantly
@@ -768,10 +828,18 @@ function updateAnim(): void {
   if (!anim || !ball || !keeper) return;
   const a = Math.min(1, anim.t / anim.dur);
   const e = a < 0.5 ? 2 * a * a : 1 - Math.pow(-2 * a + 2, 2) / 2;
-  ball.position.lerpVectors(anim.ballFrom, anim.ballTo, e);
-  ball.position.y += Math.sin(Math.PI * e) * 0.5;
-  const bend = anim.curve === "left" ? -1 : anim.curve === "right" ? 1 : 0;
-  ball.position.x += Math.sin(Math.PI * e) * bend * 0.9;
+  if (anim.flight) {
+    const { event, end, miss } = anim.flight;
+    const t = e * end;
+    const p = Rules.freeKickFlight(event.shot, event.finalCol, t, miss);
+    ball.position.set(p.x, p.y, p.z);
+    if (wall) wall.position.y = FREE_KICK.jump * Math.max(0, 1 - Math.abs(t - wallContact) / 0.29);
+  } else {
+    ball.position.lerpVectors(anim.ballFrom, anim.ballTo, e);
+    ball.position.y += Math.sin(Math.PI * e) * 0.5;
+    const bend = anim.curve === "left" ? -1 : anim.curve === "right" ? 1 : 0;
+    ball.position.x += Math.sin(Math.PI * e) * bend * 0.9;
+  }
   ball.rotation.x -= 0.25;
   keeper.position.lerpVectors(anim.keeperFrom, anim.keeperTo, e);
   keeper.rotation.z = anim.keeperRot * e;
@@ -801,7 +869,11 @@ export function skip(): void {
 }
 export function resetPositions(): void {
   anim = null;
-  if (ball) { ball.position.copy(ballHome); }
+  if (ball) {
+    if (freeKick) ball.position.set(0, FRAME.SPOT.y, FREE_KICK.spotZ);
+    else ball.position.copy(ballHome);
+  }
+  if (wall) wall.position.y = 0;
   if (keeper) { keeper.position.copy(keeperHome); keeper.rotation.set(0, 0, 0); }
   showZoneHighlight(null);
 }

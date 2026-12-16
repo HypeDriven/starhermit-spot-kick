@@ -63,3 +63,9 @@ test('the settings KV: the game\'s options carry over, the rest is the runtime\'
   assert.equal(P.pickOption('theme', 'mono'), 'mono');
   for (const k of P.OPTION_KEYS) assert.ok(P.BROWSER_KEYS.includes(k), k);
 });
+
+test('journey medals are kept per stage, clamped to 1..3 and merged by maximum', () => {
+  assert.deepEqual(P.normalize({ medals: { j01: 2, j02: 9, j03: 'x' } }).medals, { j01: 2 });
+  assert.deepEqual(P.normalize({}).medals, {});
+  assert.deepEqual(P.mergeSaves({ medals: { j01: 1, j02: 3 } }, { medals: { j01: 2 } }).medals, { j01: 2, j02: 3 });
+});

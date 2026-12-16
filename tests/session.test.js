@@ -39,6 +39,43 @@ describe('session', () => {
     expect(m.envelope.commands).toHaveLength(0);
   });
 
+  test('free-kick replay records a wall block, then undo lets a curved shot score', () => {
+    const m = session.createSession({ seed: 1, constraints: { freeKick: true } });
+    session.submit(m, 'dive', 'B', { dir: 'left', height: 'low', timing: 'late' });
+    const straight = session.submit(m, 'shoot', 'A', { dir: 'center', height: 'high', curve: 'none' });
+    expect(straight.state.lastResult.outcome).toBe('blocked');
+    expect(straight.state.kicksA).toBe(1);
+    expect(straight.state.offTargetA).toBe(0);
+    expect(straight.state.savesB).toBe(0);
+    expect(rules.breakdown(straight.state).blocked).toEqual({ A: 1, B: 0 });
+    expect(session.verifyReplay(m).ok).toBe(true);
+    expect(session.undo(m).ok).toBe(true);
+    const bend = session.submit(m, 'shoot', 'A', { dir: 'center', height: 'high', curve: 'right' });
+    expect(bend.state.lastResult.outcome).toBe('goal');
+    expect(bend.state.lastResult.finalCol).toBe('right');
+    expect(rules.breakdown(bend.state).blocked).toEqual({ A: 0, B: 0 });
+    expect(session.verifyReplay(m).ok).toBe(true);
+  });
+
+  test('free-kick lob clears the wall and keeps its column; lob is illegal on penalties', () => {
+    const shot = { dir: 'center', height: 'high', curve: 'lob' };
+    let goals = 0;
+    for (let seed = 1; seed <= 40; seed++) {
+      const m = session.createSession({ seed, constraints: { freeKick: true } });
+      session.submit(m, 'dive', 'B', { dir: 'left', height: 'low', timing: 'late' });
+      const r = session.submit(m, 'shoot', 'A', shot);
+      expect(r.ok).toBe(true);
+      expect(r.state.lastResult.outcome).not.toBe('blocked');
+      if (r.state.lastResult.outcome === 'goal') { goals++; expect(r.state.lastResult.finalCol).toBe('center'); }
+      expect(session.verifyReplay(m).ok).toBe(true);
+    }
+    expect(goals).toBeGreaterThan(20);
+    const pen = rules.createInitialState({ seed: 1 });
+    pen.phase = 'shooter';
+    expect(rules.isLegalShot(pen, shot)).toEqual({ ok: false, reason: 'bad-curve' });
+    expect(rules.legalActions(pen).some((a) => a.params.curve === 'lob')).toBe(false);
+  });
+
   test('undo forbidden outside practice', () => {
     const m = session.createSession({ seed: 5, mode: 'journey' });
     session.submit(m, 'dive', 'B', { dir: 'left', height: 'low', timing: 'on' });

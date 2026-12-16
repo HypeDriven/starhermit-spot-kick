@@ -1,0 +1,27 @@
+# Free-kick wall, portrait touch and practice Undo.
+# viewport 390x844@3
+until 600 =Play
+frames 20
+touch =Practice
+until 180 =Free kicks
+frames 8
+touch =Free kicks
+until 180 Curve around the jumping wall.
+frames 8
+touch =Start Match
+until 800 =Kick!
+frames 24
+save free-kick-opening
+touch =Center high
+frames 8
+touch =Kick!
+frames 20
+save free-kick-wall-jump
+until 180 =WALL BLOCK
+save free-kick-block
+until 360 =Dive!
+frames 12
+touch =Undo
+until 360 =Kick!
+frames 18
+save free-kick-undo

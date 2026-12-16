@@ -11,11 +11,11 @@ import { loadClassic } from "starhermit:script";
 for (const f of ["js/rules.js", "js/content.js", "js/session.js", "js/progress.js"]) loadClassic(f);
 
 export interface Zone { dir: string; height: string }
-export interface Shot { dir: string; height: string; curve: string }
+export interface Shot { dir: string; height: string; curve: string; power?: string; feint?: true }
 export interface Dive { dir: string; height: string; timing: string }
-export interface KickEvent { type: "kick-resolved"; outcome: "goal" | "saved" | "offtarget"; shooter: "A" | "B"; shot: Shot; dive: Dive; finalCol: string }
+export interface KickEvent { type: "kick-resolved"; outcome: "goal" | "saved" | "offtarget" | "blocked" | "ringmiss"; shooter: "A" | "B"; shot: Shot; dive: Dive; finalCol: string; freeKick?: true; miss?: boolean; ring?: Zone; ringHit?: boolean }
 export interface GameEvent { type: string; [k: string]: unknown }
-export interface Constraints { bannedCurves: string[]; bannedHeights: string[]; bannedColumns: string[]; timeLimitMs: number }
+export interface Constraints { bannedCurves: string[]; bannedHeights: string[]; bannedColumns: string[]; timeLimitMs: number; freeKick?: true; power?: true; need?: number; ratings?: { A?: { shot: number; gloves: number } }; ring?: true; drill?: true; endless?: true; solo?: true }
 export interface LogRec { k: number; s: "A" | "B"; o: string; sh: string[]; dv: string[] }
 export interface State {
   version: number; seed: number; rounds: number; constraints: Constraints; tick: number; phase: "keeper" | "shooter" | "over";
@@ -26,7 +26,7 @@ export interface State {
 }
 export interface Breakdown {
   goals: { A: number; B: number }; saves: { A: number; B: number }; perfectKicks: { A: number; B: number }; offTarget: { A: number; B: number };
-  invalidActions: { A: number; B: number }; kicks: { A: number; B: number }; suddenDeath: boolean; winner: string | null; terminalReason: string | null;
+  blocked?: { A: number; B: number }; rings?: { A: number; B: number }; invalidActions: { A: number; B: number }; kicks: { A: number; B: number }; suddenDeath: boolean; winner: string | null; terminalReason: string | null;
 }
 export interface Applied { ok: boolean; reason?: string; state?: State; events?: GameEvent[]; countedInvalid?: boolean; duplicate?: boolean }
 export interface Theme { id: string; name: string; sky: number; pitch: number; line: number; accent: number; ambient: string }
@@ -39,7 +39,7 @@ export interface Session {
   envelope: { result: { elapsedMs: number; breakdown: Breakdown } | null }; startedAt: number; endedAt: number;
 }
 export interface Save {
-  journeyDone: string[]; achievements: Record<string, number>; dailyResults: Record<string, { won: boolean; score: string; hash: string }>;
+  journeyDone: string[]; medals?: Record<string, number>; achievements: Record<string, number>; dailyResults: Record<string, { won: boolean; score: string; hash: string }>;
   streak: number; bestStreak: number; stats: { goals: number; saves: number; curvedGoals: number; wins: number; matches: number; dailies: number };
   tutorialDone?: boolean;
 }
@@ -47,7 +47,10 @@ export interface Options { theme: string; timingAssist: boolean; leftHanded: boo
 export interface Achievement { key: string; name: string; desc: string }
 
 interface RulesApi {
-  COLUMNS: string[]; HEIGHTS: string[]; CURVES: string[]; TIMINGS: string[];
+  COLUMNS: string[]; HEIGHTS: string[]; CURVES: string[]; TIMINGS: string[]; POWERS: string[];
+  FREE_KICK: Readonly<{ spotZ: number; wallZ: number; halfWidth: number; height: number; jump: number; ballRadius: number }>;
+  freeKickFlight(shot: Shot, finalCol: string, t: number, miss?: boolean): { x: number; y: number; z: number };
+  ringFor(s: State): Zone | null; DRILL_PAR: number;
   legalActions(s: State): { type: string; player: string; params: Record<string, string> }[];
   isLegalShot(s: State, p: Shot): { ok: boolean; reason?: string };
   keeperSide(s: State): "A" | "B";
@@ -57,13 +60,13 @@ interface RulesApi {
 }
 interface ContentApi {
   CONTENT_VERSION: number; THEMES: Theme[]; TUTORIAL_STEPS: { id: string; title: string; body: string; require: string }[];
-  JOURNEY: Stage[]; CHALLENGES: Stage[]; PRACTICE_DIFFICULTIES: { id: number; name: string; blurb: string }[];
+  JOURNEY: Stage[]; CHALLENGES: Stage[]; SITUATIONS: Stage[]; KINDS: Record<string, { name: string; blurb: string }>; seasonFor(day: string): { id: string; year: number; quarter: number; situations: Stage[] }; challengeList(day: string): Stage[]; PRACTICE_DIFFICULTIES: { id: number; name: string; blurb: string }[];
   dailyFor(day: string): Stage; utcDay(d?: Date): string; validateContent(): { ok: boolean; errors: string[] };
 }
 interface SessionApi {
   createSession(o: { seed: number; rounds: number; constraints?: Constraints | null; build?: string; contentVersion?: number; mode: string; ai: { side: "A" | "B"; difficulty: number } | null; id?: string }): Session;
   begin(s: Session, now: number): void;
-  submit(s: Session, type: string, player: string, params: Record<string, string>): Applied;
+  submit(s: Session, type: string, player: string, params: Record<string, string | boolean>): Applied;
   aiAct(s: Session): Applied[];
   undo(s: Session): { ok: boolean; reason?: string };
   verifyReplay(s: Session): { ok: boolean; reason?: string };

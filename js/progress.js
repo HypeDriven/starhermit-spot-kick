@@ -19,10 +19,16 @@
 })(typeof self !== 'undefined' ? self : this, function (session, content) {
 
   const SAVE_DEFAULTS = {
-    journeyDone: [], achievements: {}, dailyResults: {},
+    journeyDone: [], achievements: {}, dailyResults: {}, medals: {},
     streak: 0, bestStreak: 0, stats: { goals: 0, saves: 0, curvedGoals: 0, wins: 0, matches: 0, dailies: 0 },
     tutorialDone: false
   };
+  /** Journey medals {stageId: 1..3}; anything else is dropped. */
+  function medalsOf(m) {
+    const out = {};
+    for (const [k, v] of Object.entries(m && typeof m === 'object' && !Array.isArray(m) ? m : {})) if (Number.isInteger(v) && v >= 1 && v <= 3) out[k] = v;
+    return out;
+  }
   const obj = (o) => (o && typeof o === 'object' && !Array.isArray(o) ? o : {});
 
   /** A save document with every field present (malformed parts → defaults). */
@@ -34,6 +40,7 @@
       journeyDone: Array.isArray(r.journeyDone) ? r.journeyDone.filter((x) => typeof x === 'string') : [],
       achievements: Object.assign({}, obj(r.achievements)),
       dailyResults: Object.assign({}, obj(r.dailyResults)),
+      medals: medalsOf(r.medals),
       streak: Number(r.streak) || 0,
       bestStreak: Number(r.bestStreak) || 0,
       stats: stats,
@@ -62,11 +69,18 @@
       journeyDone: journey,
       achievements: achievements,
       dailyResults: Object.assign({}, obj(L.dailyResults), obj(R.dailyResults)),
+      medals: mergeMedals(medalsOf(R.medals), medalsOf(L.medals)),
       streak: Math.max(Number(R.streak) || 0, Number(L.streak) || 0),
       bestStreak: Math.max(Number(R.bestStreak) || 0, Number(L.bestStreak) || 0),
       stats: stats,
       tutorialDone: !!(R.tutorialDone || L.tutorialDone)
     }));
+  }
+
+  function mergeMedals(a, b) {
+    const out = Object.assign({}, a);
+    for (const [k, v] of Object.entries(b)) out[k] = Math.max(out[k] || 0, v);
+    return out;
   }
 
   function canonical(v) {
