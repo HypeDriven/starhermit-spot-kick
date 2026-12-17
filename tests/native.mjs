@@ -19,7 +19,7 @@ import { createRequire } from 'node:module';
 const { utcDay } = createRequire(import.meta.url)('../js/content.js');
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const fallback = join(homedir(), 'sh/runtime/1.62.0/starhermit-1.62.0-linux-x86_64/starhermit');
+const fallback = join(homedir(), 'sh/runtime/1.71.0/starhermit-1.71.0-linux-x86_64/starhermit');
 const exe = process.env.STARHERMIT || (existsSync(fallback) ? fallback : null);
 const tsc = process.env.TSC || join(homedir(), 'sh/runtime/ts/node_modules/.bin/tsc');
 let failed = 0;
